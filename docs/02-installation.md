@@ -53,11 +53,17 @@ bun run db:migrate     # prisma migrate dev (разработка, создаё�
 bun run db:reset       # prisma migrate reset (УДАЛЯЕТ данные!)
 ```
 
-- Файл БД: `db/custom.db` (путь задаётся `DATABASE_URL=file:../db/custom.db` относительно
-  `prisma/schema.prisma`).
+- Файл БД: `db/sppvr-cdss.db` (путь задаётся `DATABASE_URL=file:../db/sppvr-cdss.db?connection_limit=1` относительно
+  `prisma/schema.prisma`). Все таблицы имеют префикс `sppvr_` — изоляция от других
+  Prisma-приложений на том же ПК.
 - `src/lib/db.ts` сам подставляет `DATABASE_URL`, если переменная не задана, — приложение
   запускается «из коробки» на чистом клоне.
-- Перед обновлением схемы **сделайте бэкап**: `GET /api/backup` (admin) или копию `db/custom.db`.
+- Перед обновлением схемы **сделайте бэкап**: `GET /api/backup` (admin) или копию `db/sppvr-cdss.db`.
+- **Существующая установка со старой БД** (`db/custom.db`, таблицы без префикса):
+  `bun run db:migrate-sppvr` → обновить `DATABASE_URL` в `.env` → `bun run db:generate`
+  → `bun run db:push`. Не запускайте `db:push`, пока `DATABASE_URL` указывает на старый
+  файл с таблицами старых имён — Prisma считает их «лишними» и удалит
+  (`--accept-data-loss` уже включён в скрипт `db:push`).
 
 ## 4. Переменные окружения
 
@@ -69,7 +75,7 @@ bun run db:reset       # prisma migrate reset (УДАЛЯЕТ данные!)
 
 | Переменная | По умолчанию | Назначение |
 |---|---|---|
-| `DATABASE_URL` | `file:../db/custom.db` | Путь к SQLite |
+| `DATABASE_URL` | `file:../db/sppvr-cdss.db?connection_limit=1` | Путь к SQLite |
 | `JWT_SECRET` | генерируется | Подпись JWT (HS256). ≥ 64 символов. Смена = разлогин всех |
 | `ENCRYPTION_KEY` | генерируется | Парольная фраза шифрования файлов at-rest. ≥ 64 символов |
 | `NODE_ENV` | `development` | `production` ужесточает CSP (без `unsafe-eval`) |
@@ -93,6 +99,10 @@ bun run db:reset       # prisma migrate reset (УДАЛЯЕТ данные!)
 | `LM_STUDIO_RETRY_BASE_DELAY_MS` | `1000` | Базовая задержка backoff |
 | `LM_STUDIO_TEMPERATURE` | `0.2` | Температура по умолчанию |
 | `LM_STUDIO_MAX_TOKENS` | `8192` | Лимит токенов ответа |
+| `AI_TOP_P` | `0.9` | top_p сэмплинга: меньше случайных токенов (0 = не отправлять) |
+| `AI_REPEAT_PENALTY` | `1.1` | Штраф за повторы llama.cpp — ломает циклы генерации (0 = не отправлять) |
+| `AI_FREQUENCY_PENALTY` | `0` | OpenAI-штраф за частоту (0 = не отправлять) |
+| `AI_MAX_CONCURRENT` | `2` | Максимум одновременных LLM-запросов из приложения |
 | `LM_STUDIO_HEALTH_TIMEOUT_MS` | `3000` | Тайм-аут health-check |
 | `LM_STUDIO_HEALTH_CACHE_MS` | `15000` | Кэш статуса LLM |
 | `LM_STUDIO_EXTRA_ALLOWED_HOSTS` | пусто | Доп. хосты ИИ помимо localhost (SSRF-защита) |
@@ -194,7 +204,7 @@ Caddy (`Caddyfile`):
 ```bash
 # 1. Бэкап
 curl -H "Authorization: Bearer <token>" http://localhost:3000/api/backup > backup.json
-cp db/custom.db db/custom.db.bak
+cp db/sppvr-cdss.db db/sppvr-cdss.db.bak
 
 # 2. Код
 git pull && bun install

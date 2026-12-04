@@ -6,7 +6,7 @@
 flowchart LR
   Client["Рабочие станции врачей"] -->|HTTPS :443/:81| Caddy["Caddy<br/>reverse proxy"]
   Caddy -->|HTTP :3000| App["Next.js standalone<br/>один процесс"]
-  App --> DB[("db/custom.db")]
+  App --> DB[("db/sppvr-cdss.db")]
   App --> FS[("private-storage/uploads")]
   App --> LLM["llama-server / LM Studio<br/>:8080 / :1234"]
 ```
@@ -90,7 +90,7 @@ auditLogs, consents
 sudo systemctl stop sppvr
 
 # 2. Скопировать БД и файлы
-cp db/custom.db /backup/custom-$(date +%F).db
+cp db/sppvr-cdss.db /backup/sppvr-$(date +%F).db
 tar czf /backup/private-storage-$(date +%F).tar.gz private-storage/
 
 # 3. (опционально) JSON-бэкап для переноса кейсов
@@ -138,6 +138,7 @@ PDEK, остаются читаемыми, пока жив старый ключ
 | Медленно (> 10 мин) | уменьшить контекст, `INTL_RAG_MAX_RESULTS`, отключить self-verify |
 | Обрывы ответа | поднять `LM_STUDIO_TIMEOUT_MS`, `LM_STUDIO_IDLE_TIMEOUT_MS`, `AI_MAX_TOKENS_ANALYSIS` |
 | Пустые ответы | проверить `health.ai.model`, логи `ai`; перезапустить сервер |
+| Зацикливание/случайные токены | v5.2 прерывает такой поток автоматически; проверьте, что `-c` llama-server больше промпта + `LM_STUDIO_MAX_TOKENS` |
 | Смена модели | изменить `*_MODEL`, перезапустить; первый запрос прогреет модель |
 | Память | держать один процесс LLM; не запускать LM Studio и llama-server одновременно |
 

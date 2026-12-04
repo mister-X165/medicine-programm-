@@ -23,7 +23,7 @@ flowchart LR
     Proxy --> Routes --> Core --- Workers
   end
 
-  DB[("SQLite<br/>db/custom.db")]
+  DB[("SQLite<br/>db/sppvr-cdss.db")]
   Files[("private-storage/uploads<br/>*.enc (AES-256-GCM)")]
   LLM["Локальный LLM<br/>llama-server / LM Studio<br/>OpenAI-compatible /v1"]
   CR["cr.minzdrav.gov.ru<br/>клинические рекомендации"]
