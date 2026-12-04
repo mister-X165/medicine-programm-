@@ -1,11 +1,42 @@
-// СППВР v5.1 — клиент ЛОКАЛЬНОГО ИИ-сервера (OpenAI-compatible инференс).
+// СППВР v5.2 — клиент ЛОКАЛЬНОГО ИИ-сервера (OpenAI-compatible инференс).
 // ТЗ п. 4.1: прямой HTTP-вызов /v1/chat/completions.
+//
+// v5.2 — ИСПРАВЛЕНИЕ «ЗАЛИПАНИЯ МОДЕЛИ» (модель молотит случайные токены,
+// а сервер перестаёт отвечать на новые запросы). Найденные причины и решения:
+//
+//   ПРИЧИНА 1. Брошенный запрос НЕ отменялся: readChatStream() при
+//   idle-тайм-ауте / ошибке в потоке просто выходил, а AbortController.abort()
+//   не вызывался. llama-server/LM Studio продолжали ГЕНЕРИРОВАТЬ до
+//   max_tokens (до 8K токенов = 5-10 мин на CPU), слот модели был занят,
+//   все следующие запросы вставали в очередь → «залипание».
+//   РЕШЕНИЕ: при любом раннем выходе из потока — reader.cancel() +
+//   ctrl.abort(). Сервер видит разрыв соединения и мгновенно останавливает
+//   генерацию, освобождая слот.
+//
+//   ПРИЧИНА 2. Idle-тайм-аут не срабатывал при «тишине»: проверка времени
+//   стояла ПЕРЕД await reader.read(), но если read() зависал (сервер принял
+//   запрос и молчит), до проверки дело не доходило — висели все 10 минут
+//   общего тайм-аута. РЕШЕНИЕ: гонка read() против таймера (Promise.race).
+//
+//   ПРИЧИНА 3. Ничто не останавливало вырожденную генерацию (модель
+//   зациклилась или сыплет случайными токенами): не задавались top_p и
+//   repeat_penalty, finish_reason игнорировался. РЕШЕНИЕ: сэмплинг-параметры
+//   (AI_TOP_P, AI_REPEAT_PENALTY, AI_FREQUENCY_PENALTY), детектор повторов,
+//   жёсткий лимит длины ответа в символах (AI_max_tokens * 4).
+//
+//   ПРИЧИНА 4. Оборванный/мусорный поток принимался за валидный ответ
+//   (накопленный текст возвращался, проверка длины его пропускала).
+//   РЕШЕНИЕ: ответ валиден ТОЛЬКО если поток дошёл до [DONE]/finish_reason;
+//   иначе — null (наверху сработает retry/ручной режим).
+//
+//   ПРИЧИНА 5. Параллельные LLM-вызовы из разных API-маршрутов штурмовали
+//   сервер и усугубляли очередь. РЕШЕНИЕ: in-process семафор AI_MAX_CONCURRENT.
 //
 // v5.1: ПОДДЕРЖКА llama-server (llama.cpp) — выбор провайдера через AI_PROVIDER:
 //
 //   AI_PROVIDER=llama-server  → llama.cpp llama-server (рекомендуется):
 //       запуск на рабочей станции:  .\llama-server.exe -m model.gguf --port 8080
-//       (или --host 127.0.0.1 --port 8080 -c 8192 --alias <имя>)
+//       (или --host 127.0.0.1 --port 8080 -c 16384 --alias <имя>)
 //       дефолтный URL: http://127.0.0.1:8080/v1
 //       Особенности учтены:
 //         • Health: GET /v1/models, при сбое — фолбэк на нативный GET /health
@@ -24,14 +55,10 @@
 // генерируют длинные ответы (до 8K токенов) по 5-10 минут. Без streaming
 // HTTP-соединение разрывается по тайм-ауту промежуточных прокси.
 //
-// v5.0 CHANGELOG (сохранено):
-//   • КЕШ ЗДОРОВЬЯ: /models кешируется на AI_HEALTH_CACHE_MS — getActiveProvider()
-//     больше не «долбит» сервер проверками перед каждым вызовом.
-//   • УСТОЙЧИВОСТЬ К ОБРЫВАМ: сетевые ошибки (ECONNRESET/«other side closed»)
-//     — разовое немедленное переподключение с чистым сокетом.
-//   • SSRF-защита: hostname — localhost либо явно разрешён в
-//     AI_EXTRA_ALLOWED_HOSTS (для стационарного GPU-сервера больницы).
-//   • Поддержка API-ключа (Bearer).
+// ВАЖНО (контекст llama-server): max_tokens + размер промпта должны быть
+// МЕНЬШЕ -c сервера, иначе промпт обрезается, чат-шаблон ломается и модель
+// выдаёт случайные токены. Рекомендация: llama-server -c 16384 при
+// AI_MAX_TOKENS=8192 и промптах до ~6K токенов.
 
 import { logger } from "@/lib/logger";
 
@@ -51,6 +78,14 @@ export interface LMStudioConfig {
   retryBaseDelayMs: number;
   healthTimeoutMs: number;
   healthCacheMs: number;
+  /** top_p сэмплинг (0 = не отправлять). Снижает зацикливание. */
+  topP: number;
+  /** repeat_penalty (только llama-server, 0 = не отправлять). */
+  repeatPenalty: number;
+  /** frequency_penalty OpenAI-стандарт (0 = не отправлять). */
+  frequencyPenalty: number;
+  /** Максимум одновременных LLM-вызовов из приложения. */
+  maxConcurrent: number;
 }
 
 function num(value: string | undefined, fallback: number): number {
@@ -177,6 +212,10 @@ export function getLMStudioConfig(): LMStudioConfig {
     retryBaseDelayMs: num(sharedEnv("RETRY_BASE_DELAY_MS"), 1000),
     healthTimeoutMs: num(sharedEnv("HEALTH_TIMEOUT_MS"), 3000),
     healthCacheMs: num(sharedEnv("HEALTH_CACHE_MS"), 15_000),
+    topP: numFloat(sharedEnv("TOP_P"), 0.9),
+    repeatPenalty: numFloat(sharedEnv("REPEAT_PENALTY"), 1.1),
+    frequencyPenalty: numFloat(sharedEnv("FREQUENCY_PENALTY"), 0),
+    maxConcurrent: Math.max(1, num(sharedEnv("MAX_CONCURRENT"), 2)),
   };
 }
 
@@ -232,40 +271,150 @@ export function invalidateLMHealthCache(): void {
 }
 
 // ---------------------------------------------------------------------------
+// СЕМАФОР ОДНОВРЕМЕННЫХ LLM-ВЫЗОВОВ (v5.2)
+// llama-server/LM Studio обрабатывают запросы по очереди (1 слот по умолчанию).
+// Параллельные вызовы из разных API-маршрутов + ретраи нарастают снежным
+// комом и усугубляют «залипание». Ограничиваем параллелизм на стороне
+// приложения (AI_MAX_CONCURRENT, дефолт 2), остальные ждут в FIFO-очереди.
+// ---------------------------------------------------------------------------
+
+const llmQueue: Array<() => void> = [];
+let llmActive = 0;
+
+async function acquireLLMSlot(maxConcurrent: number): Promise<void> {
+  if (llmActive < maxConcurrent) {
+    llmActive++;
+    return;
+  }
+  await new Promise<void>((resolve) => {
+    llmQueue.push(() => {
+      llmActive++;
+      resolve();
+    });
+  });
+}
+
+function releaseLLMSlot(): void {
+  llmActive = Math.max(0, llmActive - 1);
+  const next = llmQueue.shift();
+  if (next) next();
+}
+
+// ---------------------------------------------------------------------------
 // Общий чтение SSE-потока (DRY): chat и vision используют один и тот же
 // парсер OpenAI-совместимого text/event-stream. Вызывает onDelta для каждой
 // текстовой дельты и возвращает управление при [DONE], ошибке в потоке или
 // idle-тайм-ауте.
+//
+// v5.2: каждая дельта дополнительно прогоняется через детектор вырожденной
+// генерации (повторы и превышение длины); при срабатывании поток
+// ПРЕРЫВАЕТСЯ (reader.cancel + abort) — иначе модель продолжала бы молотить
+// случайные токены до max_tokens, занимая слот сервера («залипание»).
 // ---------------------------------------------------------------------------
+
+/** Итог чтения SSE-потока. */
+export interface StreamReadResult {
+  /** Накопленный текст (может быть частичным при прерывании). */
+  text: string;
+  /** true — поток завершился штатно: [DONE] или finish_reason от сервера. */
+  completed: boolean;
+  /** finish_reason из последнего чанка (stop | length | …). */
+  finishReason?: string;
+  /** Почему поток прерван (если completed = false). */
+  stoppedReason?: "idle-timeout" | "stream-error" | "loop-detected" | "char-cap" | "no-deltas";
+}
+
+const LOOP_SEGMENT_CHARS = 80; // длина проверяемого сегмента повтора
+const LOOP_REPEATS = 3; // сколько раз подряд сегмент должен повториться
+
+interface StreamGuardOptions {
+  /** Прервать HTTP-запрос (вызывается при любом раннем выходе из потока). */
+  abort: () => void;
+  /** Жёсткий лимит длины ответа в символах (≈ 4 символа на токен). */
+  maxChars: number;
+  /** Idle-тайм-аут: максимальная пауза между чанками от сервера, мс. */
+  idleTimeoutMs: number;
+  /** Провайдер (для логов). */
+  provider: AIProviderName;
+}
+
 async function readChatStream(
   body: ReadableStream<Uint8Array>,
-  idleTimeoutMs: number,
-  provider: AIProviderName,
   onDelta: (text: string) => void,
-): Promise<void> {
+  guard: StreamGuardOptions,
+): Promise<StreamReadResult> {
   const reader = body.getReader();
   const decoder = new TextDecoder();
   let buffer = "";
-  let lastActivity = Date.now();
+  let text = "";
+  let finishReason: string | undefined;
+  let stoppedReason: StreamReadResult["stoppedReason"];
+  let sawAnyDelta = false;
+  // Хвост текста для детектора повторов (обрезаем, чтобы не рос бесконечно)
+  let tail = "";
 
-  while (true) {
-    if (Date.now() - lastActivity > idleTimeoutMs) {
-      logger.error("lm-studio", "ИИ-сервер: idle-тайм-аут streaming", { provider, idleTimeoutMs });
-      return;
+  /** Отменить поток и запрос, освободить слот сервера. */
+  const abandon = async (reason: NonNullable<StreamReadResult["stoppedReason"]>) => {
+    stoppedReason = reason;
+    try {
+      await reader.cancel();
+    } catch {
+      // поток уже закрыт — не важно
     }
-    const { done, value } = await reader.read();
-    if (done) return;
-    lastActivity = Date.now();
+    guard.abort();
+  };
+
+  // Читаем чанки с гонкой против idle-тайм-аута: если сервер замолчал,
+  // read() может висеть бесконечно — Promise.race гарантирует контроль.
+  while (true) {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const idlePromise = new Promise<{ idle: true }>((resolve) => {
+      timer = setTimeout(() => resolve({ idle: true }), guard.idleTimeoutMs);
+    });
+    let chunk: ReadableStreamReadResult<Uint8Array> | { idle: true };
+    try {
+      chunk = await Promise.race([reader.read(), idlePromise]);
+    } catch {
+      clearTimeout(timer);
+      // read() отклонился (например, общий тайм-аут за-abort'ил fetch)
+      stoppedReason = "stream-error";
+      guard.abort();
+      return { text, completed: false, finishReason, stoppedReason };
+    }
+    if (timer) clearTimeout(timer);
+    if ("idle" in chunk) {
+      await abandon("idle-timeout");
+      logger.error("lm-studio", "ИИ-сервер: idle-тайм-аут streaming — поток прерван, слот освобождён", {
+        provider: guard.provider,
+        idleTimeoutMs: guard.idleTimeoutMs,
+        charsSoFar: text.length,
+      });
+      break;
+    }
+    const { done, value } = chunk;
+    if (done) {
+      // Поток закрыт без [DONE]. Если был finish_reason — считаем штатным
+      // завершением (некоторые сборки не шлют [DONE]), иначе — обрыв.
+      if (finishReason) {
+        return { text, completed: true, finishReason };
+      }
+      stoppedReason = "stream-error";
+      guard.abort();
+      break;
+    }
     buffer += decoder.decode(value, { stream: true });
 
     const lines = buffer.split("\n");
     buffer = lines.pop() || ""; // последняя неполная строка остаётся в буфере
 
+    let abortReason: NonNullable<StreamReadResult["stoppedReason"]> | undefined;
     for (const line of lines) {
       const trimmed = line.trim();
       if (!trimmed || !trimmed.startsWith("data:")) continue;
       const data = trimmed.slice(5).trim();
-      if (data === "[DONE]") return;
+      if (data === "[DONE]") {
+        return { text, completed: true, finishReason: finishReason ?? "stop" };
+      }
       try {
         const parsed = JSON.parse(data) as {
           choices?: Array<{ delta?: { content?: string }; finish_reason?: string }>;
@@ -273,19 +422,67 @@ async function readChatStream(
         };
         // llama-server может прислать ошибку прямо в потоке — прекращаем
         if (parsed && typeof parsed === "object" && "error" in parsed && parsed.error) {
-          logger.error("lm-studio", "ИИ-сервер: ошибка в streaming-ответе", {
-            provider,
+          logger.error("lm-studio", "ИИ-сервер: ошибка в streaming-ответе — поток прерван", {
+            provider: guard.provider,
             error: typeof parsed.error === "string" ? parsed.error : JSON.stringify(parsed.error).slice(0, 200),
           });
-          return;
+          abortReason = "stream-error";
+          break;
+        }
+        if (parsed.choices?.[0]?.finish_reason) {
+          finishReason = parsed.choices[0].finish_reason;
         }
         const delta = parsed.choices?.[0]?.delta?.content;
-        if (delta) onDelta(delta);
+        if (delta) {
+          sawAnyDelta = true;
+          text += delta;
+          onDelta(delta);
+
+          // --- Детектор вырожденной генерации (v5.2) ---
+          // 1) Жёсткий лимит длины: max_tokens * 4 символа (≈4 симв/токен).
+          if (text.length > guard.maxChars) {
+            logger.error("lm-studio", "ИИ-сервер: превышен лимит длины ответа — генерация остановлена", {
+              provider: guard.provider,
+              maxChars: guard.maxChars,
+              charsSoFar: text.length,
+            });
+            abortReason = "char-cap";
+            break;
+          }
+          // 2) Повторы: последние LOOP_REPEATS сегментов по LOOP_SEGMENT_CHARS
+          //    символов идентичны → модель зациклилась (источник «залипания»).
+          tail = (tail + delta).slice(-LOOP_SEGMENT_CHARS * LOOP_REPEATS);
+          if (tail.length === LOOP_SEGMENT_CHARS * LOOP_REPEATS) {
+            const segs = [0, 1, 2].map((i) =>
+              tail.slice(i * LOOP_SEGMENT_CHARS, (i + 1) * LOOP_SEGMENT_CHARS),
+            );
+            const repeats = segs[0] === segs[1] && segs[1] === segs[2];
+            if (repeats) {
+              logger.error("lm-studio", "ИИ-сервер: обнаружено зацикливание генерации — поток прерван", {
+                provider: guard.provider,
+                repeatedSegment: segs[0].slice(0, 40),
+                charsSoFar: text.length,
+              });
+              abortReason = "loop-detected";
+              break;
+            }
+          }
+        }
       } catch {
         // Частичный JSON — игнорируем, соберём из следующих чанков
       }
     }
+
+    if (abortReason) {
+      await abandon(abortReason);
+      break;
+    }
   }
+
+  if (!sawAnyDelta && !stoppedReason) {
+    stoppedReason = "no-deltas";
+  }
+  return { text, completed: false, finishReason, stoppedReason };
 }
 
 function authHeaders(cfg: LMStudioConfig): Record<string, string> {
@@ -470,6 +667,13 @@ export async function checkLMStudioHealth(force = false): Promise<LMHealthResult
  * v5.1 (llama-server): cache_prompt: true + авто-резолв модели при 404
  * («model not found» — если сервер запущен с --alias).
  *
+ * v5.2: анти-«залипание» —
+ *   • семафор одновременных запросов (AI_MAX_CONCURRENT);
+ *   • сэмплинг-параметры против зацикливания (AI_TOP_P, AI_REPEAT_PENALTY);
+ *   • запрос прерывается, если поток умер (idle/ошибка/цикл/лимит длины);
+ *   • ответ считается валидным только при штатном завершении потока
+ *     ([DONE] / finish_reason) — оборванный мусор не попадает в результат.
+ *
  * Возвращает строку-ответ или null при ошибке.
  */
 export async function lmStudioChat(
@@ -480,23 +684,41 @@ export async function lmStudioChat(
   const cfg = getLMStudioConfig();
   if (!cfg.enabled) return null;
 
-  const attemptOnce = (): Promise<string | null> =>
-    lmStudioChatOnce(cfg, systemPrompt, userMessage, options, false);
+  const promptChars = systemPrompt.length + userMessage.length;
+  // ~4 символа на токен: предупреждение о риске переполнения контекста
+  // (обрезанный промпт ломает чат-шаблон → модель сыплет случайными токенами).
+  if (promptChars > 48_000) {
+    logger.warn("lm-studio", "Большой промпт: риск переполнения контекста llama-server", {
+      provider: cfg.provider,
+      promptChars,
+      approxPromptTokens: Math.round(promptChars / 4),
+      maxTokens: options?.maxTokens ?? cfg.maxTokens,
+      hint: "Увеличьте -c при запуске llama-server (рекомендуется ≥ 16384) или сократите RAG-контекст",
+    });
+  }
 
-  // Попытка 1 — обычная; при сетевом сбое сокета — немедленная попытка 2
+  await acquireLLMSlot(cfg.maxConcurrent);
   try {
-    const first = await attemptOnce();
-    return first;
-  } catch (e) {
-    if (isConnectionLevelError(e)) {
-      logger.warn("lm-studio", "Соединение сброшено — переподключение чистым сокетом", {
-        provider: cfg.provider,
-        error: e instanceof Error ? e.message : String(e),
-      });
-      invalidateLMHealthCache();
-      return await attemptOnce();
+    const attemptOnce = (): Promise<string | null> =>
+      lmStudioChatOnce(cfg, systemPrompt, userMessage, options, false);
+
+    // Попытка 1 — обычная; при сетевом сбое сокета — немедленная попытка 2
+    try {
+      const first = await attemptOnce();
+      return first;
+    } catch (e) {
+      if (isConnectionLevelError(e)) {
+        logger.warn("lm-studio", "Соединение сброшено — переподключение чистым сокетом", {
+          provider: cfg.provider,
+          error: e instanceof Error ? e.message : String(e),
+        });
+        invalidateLMHealthCache();
+        return await attemptOnce();
+      }
+      throw e;
     }
-    throw e;
+  } finally {
+    releaseLLMSlot();
   }
 }
 
@@ -530,10 +752,15 @@ async function lmStudioChatOnce(
     max_tokens: options?.maxTokens ?? cfg.maxTokens,
     stream: true, // ← STREAMING: критично для длинных ответов на CPU
   };
+  // Сэмплинг против зацикливания (v5.2): top_p уменьшает хвост маловероятных
+  // токенов (случайный мусор), repeat_penalty ломает повторы.
+  if (cfg.topP > 0) requestBody.top_p = cfg.topP;
+  if (cfg.frequencyPenalty > 0) requestBody.frequency_penalty = cfg.frequencyPenalty;
   // llama-server: переиспользование KV-кеша промпта — заметно быстрее
   // повторные вызовы с большим системным промптом (анализ кейсов).
   if (cfg.provider === "llama-server") {
     requestBody.cache_prompt = true;
+    if (cfg.repeatPenalty > 0) requestBody.repeat_penalty = cfg.repeatPenalty;
   }
 
   try {
@@ -587,11 +814,39 @@ async function lmStudioChatOnce(
     }
 
     // Читаем SSE-поток (Server-Sent Events) общим парсером.
-    let fullContent = "";
-    await readChatStream(res.body, cfg.idleTimeoutMs, cfg.provider, (delta) => {
-      fullContent += delta;
-    });
-    return fullContent || null;
+    // v5.2: валиден только штатно завершённый поток; при любом раннем
+    // выходе readChatStream сам прерывает запрос (abort) — слот сервера
+    // освобождается мгновенно, «залипание» невозможно.
+    const stream = await readChatStream(
+      res.body,
+      () => {}, // текст накапливается внутри result.text
+      {
+        abort: () => ctrl.abort(),
+        maxChars: (options?.maxTokens ?? cfg.maxTokens) * 4,
+        idleTimeoutMs: cfg.idleTimeoutMs,
+        provider: cfg.provider,
+      },
+    );
+
+    if (!stream.completed) {
+      logger.warn("lm-studio", "ИИ-сервер: ответ оборван — не принимаю (retry/ручной режим)", {
+        provider: cfg.provider,
+        stoppedReason: stream.stoppedReason,
+        finishReason: stream.finishReason,
+        chars: stream.text.length,
+      });
+      return null;
+    }
+
+    if (stream.finishReason === "length") {
+      // Модель упёрлась в max_tokens — ответ, вероятно, урезан посередине JSON.
+      logger.warn("lm-studio", "ИИ-сервер: finish_reason=length — ответ урезан лимитом max_tokens", {
+        provider: cfg.provider,
+        maxTokens: options?.maxTokens ?? cfg.maxTokens,
+      });
+    }
+
+    return stream.text || null;
   } catch (e) {
     const msg = e instanceof Error ? e.message : String(e);
     if (/abort/i.test(msg)) {
@@ -628,6 +883,7 @@ export async function lmStudioVision(
   const cfg = getLMStudioConfig();
   if (!cfg.enabled) return null;
 
+  await acquireLLMSlot(cfg.maxConcurrent);
   const timeoutMs = cfg.timeoutMs;
   const ctrl = new AbortController();
   const timer = setTimeout(() => ctrl.abort(), timeoutMs);
@@ -647,8 +903,10 @@ export async function lmStudioVision(
     max_tokens: 1024,
     stream: true,
   };
+  if (cfg.topP > 0) body.top_p = cfg.topP;
   if (cfg.provider === "llama-server") {
     body.cache_prompt = true;
+    if (cfg.repeatPenalty > 0) body.repeat_penalty = cfg.repeatPenalty;
   }
 
   try {
@@ -672,11 +930,25 @@ export async function lmStudioVision(
       const data = (await res.json()) as LMChatCompletionResponse;
       return data.choices?.[0]?.message?.content ?? null;
     }
-    let fullContent = "";
-    await readChatStream(res.body, cfg.idleTimeoutMs, cfg.provider, (delta) => {
-      fullContent += delta;
-    });
-    return fullContent || null;
+    const stream = await readChatStream(
+      res.body,
+      () => {},
+      {
+        abort: () => ctrl.abort(),
+        maxChars: 1024 * 4,
+        idleTimeoutMs: cfg.idleTimeoutMs,
+        provider: cfg.provider,
+      },
+    );
+    if (!stream.completed) {
+      logger.warn("lm-studio", "ИИ-сервер: vision-ответ оборван — не принимаю", {
+        provider: cfg.provider,
+        stoppedReason: stream.stoppedReason,
+        chars: stream.text.length,
+      });
+      return null;
+    }
+    return stream.text || null;
   } catch (e) {
     logger.error("lm-studio", "ИИ-сервер: ошибка vision", {
       provider: cfg.provider,
@@ -685,5 +957,6 @@ export async function lmStudioVision(
     return null;
   } finally {
     clearTimeout(timer);
+    releaseLLMSlot();
   }
 }
