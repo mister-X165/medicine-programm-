@@ -1,4 +1,4 @@
-// СППВР v5.1 — fail-safe .env recovery (Task: container recreate resilience)
+// СППВР v5.2 — fail-safe .env recovery (Task: container recreate resilience)
 // ============================================================================
 // The sandbox container may be recreated with a default .env containing only
 // DATABASE_URL. Server-side secrets (JWT_SECRET, ENCRYPTION_KEY) then go
@@ -10,6 +10,11 @@
 //   • v5.1: RESTORES missing AI-provider / network / RAG settings (llama-server
 //     block etc.) with documented defaults — USER-EDITED VALUES ARE NEVER
 //     OVERWRITTEN (only keys fully absent from .env are appended);
+//   • v5.2: добавлены дефолты анти-«залипания» (AI_TOP_P, AI_REPEAT_PENALTY,
+//     AI_FREQUENCY_PENALTY, AI_MAX_CONCURRENT) и дефолт DATABASE_URL переведён
+//     на изолированный файл db/sppvr-cdss.db (см. prisma/schema.prisma);
+//   • Windows-совместимый путь .env через fileURLToPath (pathname даёт
+//     "/C:/…" и запись падает);
 //   • never weakens validation in src/lib/env.ts (>= 64 chars, blacklist);
 //   • prints a clear report to stdout.
 //
@@ -22,8 +27,10 @@
 
 import { appendFileSync, existsSync, readFileSync, writeFileSync } from "node:fs";
 import { randomBytes } from "node:crypto";
+import { fileURLToPath } from "node:url";
 
-const ENV_PATH = new URL("../.env", import.meta.url).pathname;
+// fileURLToPath: на Windows URL.pathname даёт «/C:/…» и запись падает.
+const ENV_PATH = fileURLToPath(new URL("../.env", import.meta.url));
 const REQUIRED: Array<{ key: string; hint: string }> = [
   { key: "JWT_SECRET", hint: "auth session tokens" },
   { key: "ENCRYPTION_KEY", hint: "server-side storage/backup encryption" },
@@ -50,10 +57,15 @@ const ENSURE_DEFAULTS: Array<[key: string, value: string, comment: string]> = [
   ["LM_STUDIO_MAX_RETRIES", "2", "Повторы при пустом/оборванном ответе"],
   ["LM_STUDIO_RETRY_BASE_DELAY_MS", "1000", "Базовая задержка между повторами"],
   ["LM_STUDIO_TEMPERATURE", "0.2", "Температура генерации по умолчанию"],
-  ["LM_STUDIO_MAX_TOKENS", "8192", "Лимит выходных токенов по умолчанию"],
+  ["LM_STUDIO_MAX_TOKENS", "8192", "Лимит выходных токенов (меньше контекста сервера минус промпт!)"],
   ["LM_STUDIO_HEALTH_TIMEOUT_MS", "3000", "Тайм-аут health-проверки (/models, llama-server: фолбэк /health)"],
   ["LM_STUDIO_HEALTH_CACHE_MS", "15000", "Кеш health-проверки"],
   ["LM_STUDIO_EXTRA_ALLOWED_HOSTS", "", "Доп. хосты ИИ-сервера помимо localhost (SSRF-защита)"],
+  // --- Анти-«залипание» генерации (v5.2) ---
+  ["AI_TOP_P", "0.9", "top_p сэмплинга: срезает случайные токены (0 = не отправлять)"],
+  ["AI_REPEAT_PENALTY", "1.1", "repeat_penalty llama.cpp: ломает циклы генерации (0 = не отправлять)"],
+  ["AI_FREQUENCY_PENALTY", "0", "frequency_penalty OpenAI-стандарт (0 = не отправлять)"],
+  ["AI_MAX_CONCURRENT", "2", "Максимум одновременных LLM-запросов из приложения (FIFO-очередь)"],
   // --- Сеть / Network Health ---
   ["NETWORK_PROBE_INTERVAL_MS", "60000", "Интервал фонового зонда сети"],
   ["NETWORK_PROBE_TIMEOUT_MS", "8000", "Тайм-аут одного зонда сети"],
@@ -87,8 +99,8 @@ function generateSecret(): string {
 
 export function main(): void {
   if (!existsSync(ENV_PATH)) {
-    // Portable relative path (resolved against prisma/schema.prisma → <root>/db)
-    writeFileSync(ENV_PATH, "DATABASE_URL=file:../db/custom.db\n");
+    // v2.1: изолированная БД (sppvr-cdss.db) + сериализация соединения SQLite
+    writeFileSync(ENV_PATH, "DATABASE_URL=file:../db/sppvr-cdss.db?connection_limit=1\n");
   }
 
   let raw = readFileSync(ENV_PATH, "utf8");
