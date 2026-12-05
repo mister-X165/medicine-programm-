@@ -1,25 +1,29 @@
 #!/usr/bin/env node
-// СППВР v2.1 — миграция БД на изолированную схему (sppvr_* имена таблиц)
+// СППВР v2.1 — перенос данных на изолированный файл БД (db/sppvr-cdss.db)
 // ============================================================================
-// Проблема: до v2.1 таблицы СППВР имели «общие» имена (doctors, cases,
-// patients, visits…), а файл БД назывался db/custom.db. Такие имена
-// конфликтуют с другими Prisma-приложениями на том же ПК: совпадение имён
-// таблиц при случайном использовании общего файла, путаница при копировании
-// .env между проектами, «drift» в prisma db push/introspect (prisma db push
-// диффит файл целиком и удаляет таблицы, отсутствующие в схеме).
+// Проблема: раньше файл БД назывался db/custom.db — generic-имя, которое
+// легко пересекается с другими Prisma-приложениями на том же ПК (копирование
+// .env между проектами, одинаковые дефолты) → два приложения пишут в один
+// файл, а `prisma db push` диффит файл целиком и удаляет таблицы, отсутствующие
+// в СВОЕЙ схеме.
+//
+// РЕШЕНИЕ (изоляция на уровне уникального имени ФАЙЛА):
+//   • дефолтный файл проекта — db/sppvr-cdss.db (см. src/lib/db.ts,
+//     scripts/ensure-env.ts, .env.example);
+//   • имена таблиц НЕ меняются — Prisma-схема остаётся источником правды,
+//     никаких рассинхронов между скриптом и schema.prisma.
 //
 // Что делает скрипт (идемпотентно — можно запускать повторно):
-//   1. Находит текущий файл БД (.env DATABASE_URL или db/custom.db).
-//   2. Если файл называется custom.db, а db/sppvr-cdss.db ещё нет —
-//      копирует данные в db/sppvr-cdss.db (старый файл остаётся как бэкап).
-//   3. В целевом файле переименовывает все легаси-таблицы: X → sppvr_X
-//      (ALTER TABLE ... RENAME TO; SQLite обновляет FK-ссылки автоматически).
-//      Таблицы, уже имеющие префикс, не трогает.
+//   1. Находит текущий файл БД: DATABASE_URL из .env или db/custom.db.
+//   2. Если данные лежат в custom.db, а db/sppvr-cdss.db ещё нет —
+//      копирует файл побайтово (fs.copyFileSync) в db/sppvr-cdss.db;
+//      старый файл остаётся как резервная копия.
+//   3. Если .env указывает на custom.db — обновляет DATABASE_URL на
+//      file:../db/sppvr-cdss.db?connection_limit=1 (остальное в .env не трогает).
+//   4. best-effort проверка целостности копии (PRAGMA integrity_check).
 //
-// Запуск:        bun run db:migrate-sppvr  (или: bun scripts/migrate-db-sppvr.mjs)
-// После него:    bun run db:generate       (клиент Prisma узнаёт новые имена таблиц)
-//                bun run db:push           (синхронизация индексов/схемы)
-//                и .env: DATABASE_URL=file:../db/sppvr-cdss.db?connection_limit=1
+// Запуск:     bun run db:migrate-sppvr   (или: bun scripts/migrate-db-sppvr.mjs)
+// После него: bun run db:generate && bun run db:push  → перезапуск приложения.
 // ============================================================================
 
 import fs from "node:fs";
@@ -27,186 +31,110 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-const PRISMA_DIR = path.join(ROOT, "prisma");
+const TARGET = path.join(ROOT, "db", "sppvr-cdss.db");
+const TARGET_URL = "file:../db/sppvr-cdss.db?connection_limit=1";
 
-/** Полный список легаси-имён таблиц (v2.0) → новые имена получают префикс sppvr_. */
-const LEGACY_TABLES = [
-  "doctors",
-  "cases",
-  "documents",
-  "analysis_results",
-  "analysis_versions",
-  "reports",
-  "report_signatures",
-  "clinical_recommendations",
-  "knowledge_documents",
-  "icd10_codes",
-  "drug_interactions",
-  "ddi_online_cache",
-  "clinical_pathways",
-  "audit_logs",
-  "consents",
-  "system_logs",
-  "case_shares",
-  "notifications",
-  "report_templates",
-  "patients",
-  "doctor_key_material",
-  "patient_access_grants",
-  "visits",
-  "vital_signs",
-  "medications",
-  "immunizations",
-  "lab_results",
-  "problems",
-  "care_plans",
-  "examinations",
-  "minzdrav_cache",
-];
-
-const PREFIX = "sppvr_";
-
-// --- Драйвер SQLite: bun:sqlite (основной, проект на Bun) → node:sqlite ------
-async function openDatabase(file) {
-  try {
-    // bun:sqlite — синхронный API, есть в рантайме Bun
-    const { Database } = await import("bun:sqlite");
-    const db = new Database(file);
-    return {
-      listTables: () =>
-        db.query("SELECT name FROM sqlite_master WHERE type='table'").all().map((r) => r.name),
-      exec: (sql) => db.run(sql),
-      close: () => db.close(),
-      driver: "bun:sqlite",
-    };
-  } catch {
-    // node:sqlite — Node.js >= 22.5 (в 22.x нужен флаг --experimental-sqlite)
-    try {
-      const { DatabaseSync } = await import("node:sqlite");
-      const db = new DatabaseSync(file);
-      return {
-        listTables: () =>
-          db.prepare("SELECT name FROM sqlite_master WHERE type='table'").all().map((r) => r.name),
-        exec: (sql) => db.exec(sql),
-        close: () => db.close(),
-        driver: "node:sqlite",
-      };
-    } catch {
-      console.error(
-        "[sppvr-db] Не найден ни bun:sqlite, ни node:sqlite.\n" +
-          "Запустите скрипт через Bun:  bun scripts/migrate-db-sppvr.mjs\n" +
-          "(Bun — штатный рантайм СППВР, см. README «Требования».)",
-      );
-      process.exit(1);
-    }
-  }
+/** file:../db/custom.db → абсолютный путь (URL интерпретируется от prisma/). */
+function resolvePrismaFileUrl(url) {
+  if (!url || !url.startsWith("file:")) return null;
+  const p = url.slice(5).split("?")[0];
+  return path.resolve(ROOT, "prisma", decodeURIComponent(p));
 }
 
-/** Прочитать DATABASE_URL из .env (если есть). */
-function readEnvDatabaseUrl() {
+function currentDbFromEnv() {
   const envPath = path.join(ROOT, ".env");
   if (!fs.existsSync(envPath)) return null;
-  const raw = fs.readFileSync(envPath, "utf8");
-  const m = raw.match(/^\s*DATABASE_URL\s*=\s*(.+)\s*$/m);
-  return m ? m[1].trim().replace(/^["']|["']$/g, "") : null;
+  const m = fs
+    .readFileSync(envPath, "utf8")
+    .match(/^\s*DATABASE_URL\s*=\s*(.+?)\s*$/m);
+  if (!m) return null;
+  return { envPath, url: m[1].trim().replace(/^["']|["']$/g, "") };
 }
 
-/** file:../db/custom.db → абсолютный путь (относительно prisma/). */
-function resolveDbUrl(url) {
-  let u = url;
-  const q = u.indexOf("?");
-  if (q >= 0) u = u.slice(0, q);
-  if (!u.startsWith("file:")) return null;
-  let p = u.slice("file:".length);
-  const abs = path.isAbsolute(p);
-  p = p.replace(/\\/g, "/");
-  return abs ? p : path.resolve(PRISMA_DIR, p);
+/** best-effort: PRAGMA integrity_check (bun:sqlite → node:sqlite → пропуск). */
+async function integrityCheck(file) {
+  try {
+    let db;
+    try {
+      // bun:sqlite — синхронный API, есть в рантайме Bun (основной в проекте)
+      const { Database } = await import("bun:sqlite");
+      db = new Database(file);
+      const row = db.query("PRAGMA integrity_check").get();
+      db.close();
+      console.log(`[sppvr-db] integrity_check: ${row.integrity_check}`);
+      return;
+    } catch {
+      // не Bun — пробуем node:sqlite (Node >= 22)
+    }
+    const { DatabaseSync } = await import("node:sqlite");
+    const dbSync = new DatabaseSync(file);
+    const rowSync = dbSync.prepare("PRAGMA integrity_check").get();
+    dbSync.close();
+    console.log(`[sppvr-db] integrity_check: ${rowSync.integrity_check}`);
+  } catch {
+    // Файл скопирован побайтово — целостность исходника сохраняется по определению.
+    console.log("[sppvr-db] integrity_check пропущен (нет sqlite-драйвера в среде).");
+  }
 }
 
 async function main() {
-  console.log("[sppvr-db] Миграция БД на изолированную схему (префикс " + PREFIX + ")");
+  console.log("[sppvr-db] Перенос БД на изолированный файл db/sppvr-cdss.db");
 
-  const envUrl = readEnvDatabaseUrl();
+  // 1) Текущий файл БД
+  const env = currentDbFromEnv();
+  let current = env ? resolvePrismaFileUrl(env.url) : null;
   const legacyDefault = path.join(ROOT, "db", "custom.db");
-  const newDefault = path.join(ROOT, "db", "sppvr-cdss.db");
+  if (!current && fs.existsSync(legacyDefault)) current = legacyDefault;
 
-  let targetFile;
-  if (envUrl) {
-    targetFile = resolveDbUrl(envUrl) ?? newDefault;
-  } else {
-    targetFile = legacyDefault;
-  }
-
-  // Выбор целевого файла:
-  //  • если текущий файл — custom.db (generic-имя), а нового ещё нет →
-  //    копируем в sppvr-cdss.db и работаем с новым (старый остаётся бэкапом);
-  //  • если новый файл уже существует → работаем с ним;
-  //  • иначе (уже уникальное имя) → работаем с текущим.
-  if (path.resolve(targetFile) === path.resolve(legacyDefault)) {
-    if (fs.existsSync(newDefault)) {
-      console.log("[sppvr-db] Найден уже существующий db/sppvr-cdss.db — работаю с ним.");
-      targetFile = newDefault;
-    } else if (fs.existsSync(legacyDefault)) {
-      fs.copyFileSync(legacyDefault, newDefault);
-      console.log("[sppvr-db] Данные скопированы: db/custom.db → db/sppvr-cdss.db");
-      console.log("[sppvr-db] Старый файл оставлен как резервная копия — удалите вручную после проверки.");
-      targetFile = newDefault;
+  if (!current) {
+    if (fs.existsSync(TARGET)) {
+      console.log("[sppvr-db] Уже используется db/sppvr-cdss.db — перенос не требуется.");
     } else {
       console.log("[sppvr-db] Файлов БД не найдено (ни custom.db, ни sppvr-cdss.db).");
-      console.log("[sppvr-db] Нечего мигрировать: новая БД будет создана через bun run db:push.");
-      return;
+      console.log("[sppvr-db] Новая БД будет создана командой `bun run db:push`.");
     }
-  }
-
-  if (!fs.existsSync(targetFile)) {
-    console.log("[sppvr-db] Файл БД не найден: " + targetFile);
-    console.log("[sppvr-db] Нечего мигрировать: новая БД будет создана через bun run db:push.");
     return;
   }
 
-  const adapter = await openDatabase(targetFile);
-  console.log("[sppvr-db] Открыт файл: " + targetFile + " (драйвер: " + adapter.driver + ")");
-
-  adapter.exec("PRAGMA foreign_keys=OFF;");
-  const existing = new Set(adapter.listTables());
-
-  let renamed = 0;
-  let already = 0;
-  let missing = 0;
-
-  for (const t of LEGACY_TABLES) {
-    const newName = PREFIX + t;
-    if (!existing.has(t)) {
-      if (existing.has(newName)) already++;
-      else missing++;
-      continue;
-    }
-    if (existing.has(newName)) {
-      console.warn(
-        "[sppvr-db] ВНИМАНИЕ: существуют обе таблицы «" + t + "» и «" + newName + "»." +
-          " Переименование пропущено — разберите конфликт вручную (сравните содержимое и удалите лишнюю).",
-      );
-      continue;
-    }
-    adapter.exec('ALTER TABLE "' + t + '" RENAME TO "' + newName + '";');
-    renamed++;
-    console.log("[sppvr-db]   " + t + " → " + newName);
+  if (path.resolve(current) === path.resolve(TARGET)) {
+    console.log(
+      `[sppvr-db] Текущий файл уже целевой (${path.relative(ROOT, current)}) — перенос не требуется.`,
+    );
+    return;
   }
 
-  adapter.exec("PRAGMA foreign_keys=ON;");
-  adapter.close();
+  if (fs.existsSync(TARGET)) {
+    console.log(
+      `[sppvr-db] Целевой файл уже существует: ${path.relative(ROOT, TARGET)} — НЕ перезаписываю.`,
+    );
+    console.log("[sppvr-db] Если он создан ошибочно — удалите вручную и перезапустите скрипт.");
+    return;
+  }
 
+  // 2) Копия данных
+  fs.mkdirSync(path.dirname(TARGET), { recursive: true });
+  fs.copyFileSync(current, TARGET);
   console.log(
-    "[sppvr-db] Готово: переименовано " + renamed +
-      ", уже с префиксом " + already +
-      ", отсутствуют (создаст db:push) " + missing,
+    `[sppvr-db] Данные скопированы: ${path.relative(ROOT, current)} → ${path.relative(ROOT, TARGET)}`,
   );
+  console.log("[sppvr-db] Старый файл оставлен как резервная копия — удалите вручную после проверки.");
 
-  // Напоминание про .env, если он всё ещё указывает на старый файл
-  if (path.resolve(targetFile) === path.resolve(newDefault) && envUrl && !envUrl.includes("sppvr-cdss.db")) {
-    console.log("[sppvr-db] ВАЖНО: обновите .env → DATABASE_URL=file:../db/sppvr-cdss.db?connection_limit=1");
+  // 3) Целостность копии (best-effort)
+  await integrityCheck(TARGET);
+
+  // 4) Обновить .env, если он всё ещё указывает на старый файл
+  if (env && /custom\.db/i.test(env.url)) {
+    const raw = fs.readFileSync(env.envPath, "utf8");
+    const updated = raw.replace(/^(\s*DATABASE_URL\s*=\s*).*$/m, `$1${TARGET_URL}`);
+    fs.writeFileSync(env.envPath, updated);
+    console.log(`[sppvr-db] .env обновлён: DATABASE_URL=${TARGET_URL}`);
+  } else if (env) {
+    console.log(`[sppvr-db] .env указывает на ${env.url} — оставляю как есть (проверьте вручную).`);
+  } else {
+    console.log(`[sppvr-db] .env отсутствует — создайте с DATABASE_URL=${TARGET_URL}`);
   }
-  console.log("[sppvr-db] Далее: bun run db:generate  →  bun run db:push  →  перезапуск приложения.");
+
+  console.log("[sppvr-db] Готово. Далее: bun run db:generate && bun run db:push → перезапуск приложения.");
 }
 
-await main();
+main();

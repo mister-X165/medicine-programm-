@@ -6,9 +6,9 @@
 //
 // v2.1 — ИЗОЛЯЦИЯ БД: дефолтный файл — db/sppvr-cdss.db (уникальное имя
 // проекта вместо generic "custom.db"). Уникальное имя файла исключает
-// случайное пересечение пути с другими Prisma-приложениями на ПК, а все
-// таблицы приложения имеют префикс sppvr_ (см. prisma/schema.prisma).
-// Миграция старых данных: bun run db:migrate-sppvr
+// случайное пересечение пути с другими Prisma-приложениями на ПК, а
+// connection_limit=1 сериализует запись — защита от SQLITE_BUSY.
+// Перенос данных со старого custom.db: bun run db:migrate-sppvr
 
 import { PrismaClient } from "@prisma/client";
 import path from "node:path";
