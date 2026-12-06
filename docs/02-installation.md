@@ -54,16 +54,16 @@ bun run db:reset       # prisma migrate reset (УДАЛЯЕТ данные!)
 ```
 
 - Файл БД: `db/sppvr-cdss.db` (путь задаётся `DATABASE_URL=file:../db/sppvr-cdss.db?connection_limit=1` относительно
-  `prisma/schema.prisma`). Все таблицы имеют префикс `sppvr_` — изоляция от других
-  Prisma-приложений на том же ПК.
+  `prisma/schema.prisma`). Уникальное имя файла изолирует проект от других
+  Prisma-приложений на том же ПК, `connection_limit=1` — от `SQLITE_BUSY`.
 - `src/lib/db.ts` сам подставляет `DATABASE_URL`, если переменная не задана, — приложение
   запускается «из коробки» на чистом клоне.
 - Перед обновлением схемы **сделайте бэкап**: `GET /api/backup` (admin) или копию `db/sppvr-cdss.db`.
-- **Существующая установка со старой БД** (`db/custom.db`, таблицы без префикса):
-  `bun run db:migrate-sppvr` → обновить `DATABASE_URL` в `.env` → `bun run db:generate`
-  → `bun run db:push`. Не запускайте `db:push`, пока `DATABASE_URL` указывает на старый
-  файл с таблицами старых имён — Prisma считает их «лишними» и удалит
-  (`--accept-data-loss` уже включён в скрипт `db:push`).
+- **Существующая установка со старой БД** (`db/custom.db`): `bun run db:migrate-sppvr` —
+  скрипт сам скопирует данные в `db/sppvr-cdss.db`, проверит целостность копии и
+  обновит `DATABASE_URL` в `.env`; затем `bun run db:push`. Не запускайте `db:push`,
+  пока `DATABASE_URL` указывает на общий/старый файл с чужими таблицами — Prisma
+  считает их «лишними» и удалит (`--accept-data-loss` уже включён в скрипт `db:push`).
 
 ## 4. Переменные окружения
 
