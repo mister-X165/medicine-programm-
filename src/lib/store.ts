@@ -14,6 +14,8 @@ export interface DoctorProfile {
   role: string;
   isActive: boolean;
   hasPassword?: boolean;
+  /** v5.3: выдан одноразовый пароль — смена обязательна при первом входе. */
+  mustRotatePassword?: boolean;
 }
 
 interface AppState {

@@ -98,6 +98,19 @@ export const JWT_TTL_SECONDS = 2 * 60 * 60;
 
 export const REGISTRATION_OPEN = (process.env.REGISTRATION_OPEN || "false") === "true";
 
+// -----------------------------------------------------------------------------
+// v5.3: флаг Secure у сессионной cookie.
+// По умолчанию cookie помечается Secure в production — это правильно для
+// HTTPS-развёртывания (Caddy/TLS). Но в локальной сети клиники без HTTPS
+// (on-premise, http://192.168.x.x) браузер такую cookie НЕ сохранит и вход
+// «молча» не работает. COOKIE_SECURE=false снимает флаг для таких установок;
+// COOKIE_SECURE=true форсирует его (например, за TLS-терминатором).
+// -----------------------------------------------------------------------------
+
+export const COOKIE_SECURE = process.env.COOKIE_SECURE
+  ? process.env.COOKIE_SECURE === "true"
+  : process.env.NODE_ENV === "production";
+
 export function getJwtSecretBytes(): Uint8Array {
   return new TextEncoder().encode(JWT_SECRET);
 }

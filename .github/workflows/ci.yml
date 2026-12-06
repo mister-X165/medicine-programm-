@@ -1,0 +1,33 @@
+# CI СППВР: типизация, линт, юнит-тесты, production-сборка.
+name: CI
+
+on:
+  push:
+    branches: ["**"]
+  pull_request:
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    env:
+      NEXT_TELEMETRY_DISABLED: "1"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+      - name: Установка зависимостей
+        run: npm ci --no-audit --no-fund
+      - name: Секреты и схема БД
+        run: |
+          node scripts/ensure-env.mjs
+          npx prisma db push --accept-data-loss
+      - name: Типизация
+        run: npm run typecheck
+      - name: Линт
+        run: npm run lint
+      - name: Юнит-тесты
+        run: npm test
+      - name: Production-сборка
+        run: npm run build

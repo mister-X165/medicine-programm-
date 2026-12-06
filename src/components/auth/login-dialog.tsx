@@ -45,6 +45,9 @@ export function LoginDialog() {
   const [justInitialized, setJustInitialized] = React.useState(false);
   const [initError, setInitError] = React.useState("");
   const [oneTimePassword, setOneTimePassword] = React.useState<string | null>(null);
+  // v5.3: одноразовый пароль демо-врача (раньше VR-001 вообще не мог войти)
+  const [demoDoctorPassword, setDemoDoctorPassword] = React.useState<string | null>(null);
+  const [demoDoctorCode, setDemoDoctorCode] = React.useState<string>("VR-001");
   const [copiedField, setCopiedField] = React.useState<"code" | "password" | null>(null);
 
   const [registerMode, setRegisterMode] = React.useState(false);
@@ -56,30 +59,6 @@ export function LoginDialog() {
   const [regError, setRegError] = React.useState("");
   const [regLoading, setRegLoading] = React.useState(false);
 
-  React.useEffect(() => {
-    let cancelled = false;
-    (async () => {
-      try {
-        const status = await api.getInitStatus();
-        if (cancelled) return;
-        if (status.needsInit) {
-          await runInit(true);
-        }
-      } catch (err) {
-        if (!cancelled) {
-          setInitError(
-            err instanceof Error
-              ? `Не удалось проверить состояние системы: ${err.message}`
-              : "Не удалось проверить состояние системы"
-          );
-        }
-      } finally {
-        if (!cancelled) setInitChecking(false);
-      }
-    })();
-    return () => { cancelled = true; };
-  }, []);
-
   const runInit = async (auto = false) => {
     setInitRunning(true);
     setInitError("");
@@ -90,6 +69,10 @@ export function LoginDialog() {
         setDoctorCode(DEFAULT_ADMIN_CODE);
         if (result.admin?.password) {
           setOneTimePassword(result.admin.password);
+        }
+        if (result.demoDoctor?.password) {
+          setDemoDoctorPassword(result.demoDoctor.password);
+          setDemoDoctorCode(result.demoDoctor.doctorCode || "VR-001");
         }
         toast.success(result.message || "Система инициализирована", {
           description: result.admin?.password
@@ -118,6 +101,30 @@ export function LoginDialog() {
       setInitRunning(false);
     }
   };
+
+  React.useEffect(() => {
+    let cancelled = false;
+    (async () => {
+      try {
+        const status = await api.getInitStatus();
+        if (cancelled) return;
+        if (status.needsInit) {
+          await runInit(true);
+        }
+      } catch (err) {
+        if (!cancelled) {
+          setInitError(
+            err instanceof Error
+              ? `Не удалось проверить состояние системы: ${err.message}`
+              : "Не удалось проверить состояние системы"
+          );
+        }
+      } finally {
+        if (!cancelled) setInitChecking(false);
+      }
+    })();
+    return () => { cancelled = true; };
+  }, []);
 
   const copyToClipboard = async (text: string, field: "code" | "password") => {
     try {
@@ -150,6 +157,7 @@ export function LoginDialog() {
         role: result.doctor.role || "doctor",
         isActive: result.doctor.isActive ?? true,
         hasPassword: true,
+        mustRotatePassword: result.doctor.mustRotatePassword === true,
       };
       useAppStore.getState().loginDoctor(doctor);
 
@@ -237,6 +245,7 @@ export function LoginDialog() {
         role: result.doctor.role || "doctor",
         isActive: result.doctor.isActive ?? true,
         hasPassword: true,
+        mustRotatePassword: result.doctor.mustRotatePassword === true,
       };
       useAppStore.getState().loginDoctor(doctor);
 
@@ -472,6 +481,33 @@ export function LoginDialog() {
                   <div className="text-xs text-muted-foreground">
                     После входа пароль можно сменить в настройках профиля.
                   </div>
+                  {demoDoctorPassword && (
+                    <div className="mt-2 space-y-1.5 rounded-md border border-emerald-500/30 p-2">
+                      <div className="text-xs font-medium">Демо-врач (для проверки функций)</div>
+                      <div className="flex items-center gap-2 rounded-md bg-background/60 p-1.5">
+                        <span className="text-xs text-muted-foreground">Код:</span>
+                        <span className="font-mono text-sm font-medium">{demoDoctorCode}</span>
+                      </div>
+                      <div className="flex items-center gap-2 rounded-md bg-background/60 p-1.5">
+                        <span className="text-xs text-muted-foreground">Пароль:</span>
+                        <span className="font-mono text-sm font-medium break-all">{demoDoctorPassword}</span>
+                        <Button
+                          type="button"
+                          variant="ghost"
+                          size="icon"
+                          className="ml-auto h-6 w-6 shrink-0"
+                          onClick={() => copyToClipboard(demoDoctorPassword, "password")}
+                          title="Скопировать пароль демо-врача"
+                        >
+                          {copiedField === "password" ? (
+                            <Check className="h-3.5 w-3.5 text-emerald-600" />
+                          ) : (
+                            <Copy className="h-3.5 w-3.5" />
+                          )}
+                        </Button>
+                      </div>
+                    </div>
+                  )}
                 </div>
               ) : (
                 <div className="mt-1 text-xs text-muted-foreground">

@@ -1,0 +1,30 @@
+# ============================================================================
+# СППВР — docker compose up -d --build
+# ----------------------------------------------------------------------------
+# Данные БД — в томе sppvr-db (переживает пересоздание контейнера).
+# Переменные окружения — из файла .env (см. .env.example).
+# Для доступа к llama.cpp на хосте используйте LLAMA_SERVER_URL=http://host.docker.internal:8080/v1
+# (Linux: добавьте extra_hosts: ["host.docker.internal:host-gateway"]).
+# ============================================================================
+services:
+  sppvr:
+    build: .
+    image: sppvr-cdss:0.2.1
+    container_name: sppvr
+    restart: unless-stopped
+    ports:
+      - "3000:3000"
+    env_file:
+      - .env
+    environment:
+      NODE_ENV: production
+      # Анти-clickjacking в клинической эксплуатации (встроенный предпросмотр — false)
+      DISALLOW_EMBED: "true"
+      # Локальная сеть без TLS: снимите комментарий, иначе браузер не сохранит cookie
+      # COOKIE_SECURE: "false"
+    volumes:
+      - sppvr-db:/app/db
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+volumes:
+  sppvr-db:

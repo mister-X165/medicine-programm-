@@ -28,9 +28,12 @@ import { toast } from "sonner";
 export function ChangePasswordDialog({
   open,
   onOpenChange,
+  forced = false,
 }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
+  /** v5.3: обязательная смена (одноразовый пароль) — диалог не закрывается. */
+  forced?: boolean;
 }) {
   const currentDoctor = useAppStore((s) => s.currentDoctor);
 
@@ -102,6 +105,8 @@ export function ChangePasswordDialog({
       const updatedDoctor: DoctorProfile = {
         ...currentDoctor,
         hasPassword: true,
+        // v5.3: пароль сменён → блокирующее требование снято
+        mustRotatePassword: false,
       };
       useAppStore.getState().switchDoctor(updatedDoctor);
       toast.success(result.message || "Пароль успешно изменён", {
@@ -121,6 +126,8 @@ export function ChangePasswordDialog({
   };
 
   const handleClose = () => {
+    // v5.3: при обязательной смене закрыть диалог нельзя
+    if (forced && !success) return;
     setError("");
     setSuccess(false);
     setOldPassword("");
@@ -131,13 +138,29 @@ export function ChangePasswordDialog({
 
   return (
     <Dialog open={open} onOpenChange={handleClose}>
-      <DialogContent className="sm:max-w-md">
+      <DialogContent
+        className={forced && !success ? "sm:max-w-md [&>button]:hidden" : "sm:max-w-md"}
+        onEscapeKeyDown={(e) => {
+          if (forced && !success) e.preventDefault();
+        }}
+        onPointerDownOutside={(e) => {
+          if (forced && !success) e.preventDefault();
+        }}
+        onInteractOutside={(e) => {
+          if (forced && !success) e.preventDefault();
+        }}
+      >
         <DialogHeader>
           <DialogTitle className="flex items-center gap-2">
             <Lock className="h-5 w-5 text-primary" />
             Изменить пароль
           </DialogTitle>
           <DialogDescription>
+            {forced && (
+              <span className="mb-1 block font-medium text-amber-600">
+                Вы вошли с одноразовым паролем. Смена пароля обязательна для продолжения работы.
+              </span>
+            )}
             {currentDoctor?.hasPassword
               ? `Смена пароля для ${currentDoctor.fullName} (${currentDoctor.doctorCode})`
               : `Установка пароля для ${currentDoctor?.fullName} (${currentDoctor?.doctorCode})`}

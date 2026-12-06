@@ -23,7 +23,7 @@ import { logger } from "@/lib/logger";
 import { signToken, getSessionFromRequest, invalidateAccountCache } from "@/lib/auth";
 import { loginSchema, validateOrThrow } from "@/lib/validation";
 import { appendAudit } from "@/lib/audit";
-import { REGISTRATION_OPEN, JWT_TTL_SECONDS } from "@/lib/env";
+import { REGISTRATION_OPEN, JWT_TTL_SECONDS, COOKIE_SECURE } from "@/lib/env";
 import bcrypt from "bcryptjs";
 
 export const dynamic = "force-dynamic";
@@ -129,7 +129,7 @@ function tokenCookie(maxAgeSeconds: number) {
     value: "", // filled by caller
     httpOnly: true,
     sameSite: "strict" as const,
-    secure: process.env.NODE_ENV === "production",
+    secure: COOKIE_SECURE,
     path: "/",
     maxAge: maxAgeSeconds,
   };
@@ -272,6 +272,8 @@ export async function POST(req: Request) {
           doctorCode: doctor.doctorCode,
           role: doctor.role,
           isActive: doctor.isActive,
+          // v5.3: одноразовый пароль (admin init) требует смены при входе
+          mustRotatePassword: doctor.mustRotatePassword,
         },
         token,
         message: "Authentication successful",
@@ -308,7 +310,7 @@ export async function POST(req: Request) {
       value: "",
       httpOnly: true,
       sameSite: "strict",
-      secure: process.env.NODE_ENV === "production",
+      secure: COOKIE_SECURE,
       path: "/",
       maxAge: 0, // мгновенное удаление
     });
@@ -512,7 +514,12 @@ export async function POST(req: Request) {
       const updated = await db.$transaction(async (tx) => {
         const doc = await tx.doctor.update({
           where: { id: doctor.id },
-          data: { passwordHash: hash, tokenVersion: { increment: 1 } },
+          // v5.3: смена пароля снимает флаг обязательной ротации.
+          data: {
+            passwordHash: hash,
+            tokenVersion: { increment: 1 },
+            mustRotatePassword: false,
+          },
         });
         if (kmValid) {
           await tx.doctorKeyMaterial.upsert({
@@ -552,8 +559,12 @@ export async function POST(req: Request) {
           doctor: {
             id: doctor.id,
             fullName: doctor.fullName,
+            specialization: doctor.specialization,
             doctorCode: doctor.doctorCode,
             role: doctor.role,
+            isActive: doctor.isActive,
+            hasPassword: true,
+            mustRotatePassword: false,
           },
         });
         const cookie = tokenCookie(JWT_TTL_SECONDS);

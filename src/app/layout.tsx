@@ -29,6 +29,8 @@ export const metadata: Metadata = {
     "ФЗ-152",
   ],
   authors: [{ name: "СППВР" }],
+  // Иконка вкладки (src/app/icon.svg) — устраняет 404 /favicon.ico в консоли.
+  icons: { icon: [{ url: "/icon.svg", type: "image/svg+xml" }] },
 };
 
 export default function RootLayout({

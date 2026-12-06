@@ -22,6 +22,9 @@ model Doctor {
   passwordHash   String   @default("")
   role           String   @default("doctor") // admin | doctor | head
   isActive       Boolean  @default(true)
+  // v5.3: одноразовый пароль администратора (выдан при инициализации) ОБЯЗУЕТ
+  // сменить пароль при первом входе — UI блокируется до смены.
+  mustRotatePassword Boolean @default(false)
   // SECURITY (v2.6): token version — bumped on password/role change to
   // invalidate all previously issued JWTs (instant revocation).
   tokenVersion   Int      @default(0)

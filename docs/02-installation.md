@@ -28,10 +28,20 @@ bun install                    # или: npm install
 cp .env.example .env           # Windows: copy .env.example .env
 ```
 
-При первом запуске секреты нужно создать. Для этого есть скрипт `scripts/ensure-env.ts`: он дописывает отсутствующие `JWT_SECRET`/`ENCRYPTION_KEY` (64 hex-символа) и настройки подключений, **не перезаписывая** существующие значения. Важно: в текущем `package.json` скрипт **не подключён** к `dev`/`start` — запустите его вручную (или добавьте в стартовый скрипт Process Manager):
+Секреты создаются автоматически. Скрипт `scripts/ensure-env.mjs` дописывает отсутствующие
+`JWT_SECRET`/`ENCRYPTION_KEY` (64 hex-символа) и настройки подключений, **не перезаписывая**
+существующие значения. С версии 0.3.0 он подключён к npm-скриптам: `predev`, `prebuild`,
+`prestart` вызывают его автоматически (раньше — только вручную, из-за чего `next build`
+падал с `[env] FATAL: JWT_SECRET is not set`). Ручной запуск:
 
 ```bash
-bun scripts/ensure-env.ts      # или: npx tsx scripts/ensure-env.ts
+node scripts/ensure-env.mjs
+```
+
+Полный bootstrap (`.env` + секреты + `prisma generate` + `db push`) одной командой:
+
+```bash
+npm run setup
 ```
 
 Альтернатива — сгенерировать секреты вручную:
@@ -48,9 +58,9 @@ openssl rand -hex 32           # ENCRYPTION_KEY
 ## 3. База данных
 
 ```bash
-bun run db:push        # prisma db push --accept-data-loss (быстрый старт, без миграций)
-bun run db:migrate     # prisma migrate dev (разработка, создаёт миграцию)
-bun run db:reset       # prisma migrate reset (УДАЛЯЕТ данные!)
+npm run db:push        # prisma db push --accept-data-loss (быстрый старт, без миграций)
+npm run db:migrate     # prisma migrate dev (разработка, создаёт миграцию)
+npm run db:reset       # prisma migrate reset (УДАЛЯЕТ данные!)
 ```
 
 - Файл БД: `db/sppvr-cdss.db` (путь задаётся `DATABASE_URL=file:../db/sppvr-cdss.db?connection_limit=1` относительно
@@ -59,9 +69,9 @@ bun run db:reset       # prisma migrate reset (УДАЛЯЕТ данные!)
 - `src/lib/db.ts` сам подставляет `DATABASE_URL`, если переменная не задана, — приложение
   запускается «из коробки» на чистом клоне.
 - Перед обновлением схемы **сделайте бэкап**: `GET /api/backup` (admin) или копию `db/sppvr-cdss.db`.
-- **Существующая установка со старой БД** (`db/custom.db`): `bun run db:migrate-sppvr` —
+- **Существующая установка со старой БД** (`db/custom.db`): `npm run db:migrate-sppvr` —
   скрипт сам скопирует данные в `db/sppvr-cdss.db`, проверит целостность копии и
-  обновит `DATABASE_URL` в `.env`; затем `bun run db:push`. Не запускайте `db:push`,
+  обновит `DATABASE_URL` в `.env`; затем `npm run db:push`. Не запускайте `db:push`,
   пока `DATABASE_URL` указывает на общий/старый файл с чужими таблицами — Prisma
   считает их «лишними» и удалит (`--accept-data-loss` уже включён в скрипт `db:push`).
 
@@ -134,18 +144,26 @@ bun run db:reset       # prisma migrate reset (УДАЛЯЕТ данные!)
 ### 5.1 Разработка
 
 ```bash
-bun run dev            # http://localhost:3000
+npm run dev            # http://localhost:3000 (predev сам создаст .env и секреты)
 ```
 
 ### 5.2 Production
 
 ```bash
-npx next build         # next.config: output: "standalone"
-NODE_ENV=production node .next/standalone/server.js
+npm run build          # next build + scripts/postbuild.mjs (комплектация standalone)
+npm start              # node .next/standalone/server.js
 ```
 
-> Скрипт `npm run build` содержит `cp -r` (POSIX). На Windows используйте `npx next build`
-> и копирование `public`/`.next/static` вручную либо запустите сборку в WSL.
+> С версии 0.3.0 `npm run build` кросс-платформенный: старый скрипт содержал `cp -r`,
+> который не работает в Windows cmd/PowerShell. Теперь статика, `public`, `prisma` и
+> каталог `db` копируются через Node (`scripts/postbuild.mjs`) на любой ОС.
+
+### 5.3 Docker
+
+```bash
+cp .env.example .env
+docker compose up -d --build     # http://localhost:3000, том sppvr-db → /app/db
+```
 
 Caddy (`Caddyfile`):
 
@@ -207,13 +225,25 @@ curl -H "Authorization: Bearer <token>" http://localhost:3000/api/backup > backu
 cp db/sppvr-cdss.db db/sppvr-cdss.db.bak
 
 # 2. Код
-git pull && bun install
+git pull && npm install
 
 # 3. Схема (если менялась)
-bun run db:push
+npm run db:push
 
 # 4. Сборка и рестарт
 npx next build && NODE_ENV=production node .next/standalone/server.js
 ```
 
 Проверьте `prisma/migrations` на новые миграции и прочитайте их до применения.
+
+## 9. Диагностика запуска (v0.3.0)
+
+| Симптом | Причина / решение |
+|---|---|
+| `[env] FATAL: JWT_SECRET is not set` при сборке | Не создан `.env` с секретами → `npm run setup`. |
+| Вход принят, но все запросы `401` | Cookie `Secure` при доступе по `http://` из локальной сети → `COOKIE_SECURE=false`. |
+| `403 System initialization is only available from localhost` | Init за прокси/в Docker → `INIT_BOOTSTRAP_TOKEN` + заголовок `X-Bootstrap-Token`, либо инициализация с localhost. |
+| «Без шифрования», в консоли `WebAssembly.compile() … Refused` | Из CSP удалён `'wasm-unsafe-eval'` → вернуть директиву (E2EE использует Argon2id/hash-wasm). |
+| «Ручной режим», ИИ-сервер «Сбой» | llama-server/LM Studio не запущен; проверьте `curl $LLAMA_SERVER_URL/models`. Работа продолжается в ручном режиме. |
+| Нужно проверить конвейер без модели | `npm run mock:llama` (QA/демо, ответы заготовлены). |
+| Проверка API после установки | `ADMIN_PASSWORD=… npm run smoke` (59 интеграционных проверок). |

@@ -6,6 +6,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { AppShell } from "@/components/app-shell";
 import { AuthGate } from "@/components/auth/auth-gate";
 import { E2EEProvider } from "@/components/e2ee/e2ee-provider";
+import { ForcePasswordRotate } from "@/components/auth/force-password-rotate";
 import { useAppStore } from "@/lib/store";
 
 // Вьюхи подгружаются лениво (code-splitting), чтобы не тянуть весь UI в
@@ -72,6 +73,8 @@ export default function Home() {
         <AuthGate>
           <AppShell>
             <MainContent />
+            {/* v5.3: блокирующая смена одноразового пароля администратора */}
+            <ForcePasswordRotate />
           </AppShell>
         </AuthGate>
       </E2EEProvider>

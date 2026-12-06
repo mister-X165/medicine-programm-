@@ -1,0 +1,12 @@
+node_modules
+.next
+.git
+db/*.db
+db/*.db-journal
+uploads
+upload
+public/*.zip
+*.log
+server.log
+coverage
+docs/**/*.docx

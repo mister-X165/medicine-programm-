@@ -9,7 +9,7 @@
 //
 // РЕШЕНИЕ (изоляция на уровне уникального имени ФАЙЛА):
 //   • дефолтный файл проекта — db/sppvr-cdss.db (см. src/lib/db.ts,
-//     scripts/ensure-env.ts, .env.example);
+//     scripts/ensure-env.mjs, .env.example);
 //   • имена таблиц НЕ меняются — Prisma-схема остаётся источником правды,
 //     никаких рассинхронов между скриптом и schema.prisma.
 //

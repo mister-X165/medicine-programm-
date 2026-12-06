@@ -32,10 +32,10 @@
 ## 2. Быстрый старт
 
 ```bash
-bun install                      # или npm install
+npm install                      # или: bun install
 cp .env.example .env             # секреты допишутся при первом запуске
-bun run db:push                  # создать/обновить SQLite (db/sppvr-cdss.db)
-bun run dev                      # http://localhost:3000
+npm run setup                    # .env + секреты + prisma generate + db push
+npm run dev                      # http://localhost:3000
 ```
 
 Первый вход: инициализация системы (`POST /api/auth/init` или кнопка в интерфейсе) → одноразовый
@@ -64,7 +64,7 @@ bun run dev                      # http://localhost:3000
 prisma/schema.prisma        схема БД (31 модель), миграции
 db/sppvr-cdss.db            SQLite-база (уникальное имя файла — изоляция; создаётся локально)
 private-storage/uploads/    зашифрованные файлы (не отдаются как статика)
-scripts/                    ensure-env.ts, rotate-encryption-key.ts, migrate-db-sppvr.mjs
+scripts/                    ensure-env.mjs, rotate-encryption-key.ts, migrate-db-sppvr.mjs
 src/proxy.ts                edge-proxy: публичные маршруты, RBAC, rate limit
 src/app/api/                route handlers (72)
 src/app/page.tsx            единственная страница (SPA-оболочка)

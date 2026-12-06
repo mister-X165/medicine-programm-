@@ -590,7 +590,9 @@ export const api = {
       initialized: boolean;
       scenario: "first_run" | "admin_only" | "admin_password_reset" | "already_initialized";
       message: string;
-      admin?: { doctorCode: string; password: string | null; fullName: string };
+      admin?: { doctorCode: string; password: string | null; fullName: string; mustRotate?: boolean };
+      /** v5.3: одноразовый пароль демо-врача (первый запуск) */
+      demoDoctor?: { doctorCode: string; password: string | null; fullName: string; mustRotate?: boolean };
       doctorCount?: number;
       recommendationsCount?: number;
     }>(`${API_BASE}/auth/init`, {
@@ -600,7 +602,16 @@ export const api = {
   // Auth
   login: (doctorCode: string, password: string) =>
     fetchJSON<{
-      doctor: { id: string; fullName: string; specialization: string; doctorCode: string; role: string; isActive: boolean };
+      doctor: {
+        id: string;
+        fullName: string;
+        specialization: string;
+        doctorCode: string;
+        role: string;
+        isActive: boolean;
+        /** v5.3: одноразовый пароль — смена обязательна при первом входе */
+        mustRotatePassword?: boolean;
+      };
       token: string;
       message: string;
     }>(`${API_BASE}/auth?action=login`, {
@@ -610,7 +621,15 @@ export const api = {
     }),
   register: (data: { fullName: string; specialization: string; doctorCode: string; password: string }) =>
     fetchJSON<{
-      doctor: { id: string; fullName: string; specialization: string; doctorCode: string; role: string; isActive: boolean };
+      doctor: {
+        id: string;
+        fullName: string;
+        specialization: string;
+        doctorCode: string;
+        role: string;
+        isActive: boolean;
+        mustRotatePassword?: boolean;
+      };
       token: string;
       message: string;
     }>(`${API_BASE}/auth?action=register`, {

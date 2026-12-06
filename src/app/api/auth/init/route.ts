@@ -187,9 +187,22 @@ export async function POST(req: Request) {
     const oneTimePassword = generateOneTimeAdminPassword();
     const adminPasswordHash = await bcrypt.hash(oneTimePassword, 12);
 
+    // v5.3 (БАГ): демо-врач создавался с пустым passwordHash, поэтому вход
+    // под VR-001 всегда отвечал «Password not set», а задать пароль без
+    // сессии было невозможно — аккаунт был тупиковым. Теперь демо-врач
+    // получает собственный одноразовый пароль (показывается один раз).
+    const demoDoctorOneTimePassword = generateOneTimeAdminPassword();
+    const demoDoctorPasswordHash = await bcrypt.hash(demoDoctorOneTimePassword, 12);
+
     // ─── Scenario 1: First run (empty DB) — full seed ───────────────────
     if (doctorCount === 0) {
-      await db.doctor.create({ data: { ...DEFAULT_DOCTOR } });
+      await db.doctor.create({
+        data: {
+          ...DEFAULT_DOCTOR,
+          passwordHash: demoDoctorPasswordHash,
+          mustRotatePassword: true,
+        },
+      });
 
       await db.doctor.create({
         data: {
@@ -199,6 +212,8 @@ export async function POST(req: Request) {
           role: "admin",
           passwordHash: adminPasswordHash,
           isActive: true,
+          // v5.3: одноразовый пароль → обязательная смена при первом входе
+          mustRotatePassword: true,
         },
       });
 
@@ -491,6 +506,12 @@ export async function POST(req: Request) {
           fullName: ADMIN_FULL_NAME,
           mustRotate: true,
         },
+        demoDoctor: {
+          doctorCode: DEFAULT_DOCTOR.doctorCode,
+          password: demoDoctorOneTimePassword, // shown exactly once
+          fullName: DEFAULT_DOCTOR.fullName,
+          mustRotate: true,
+        },
         doctorCount: 2,
         counts: {
           recommendations: recCount,
@@ -518,6 +539,8 @@ export async function POST(req: Request) {
         role: "admin",
         passwordHash: adminPasswordHash,
         isActive: true,
+        // v5.3: одноразовый пароль → обязательная смена при первом входе
+        mustRotatePassword: true,
       },
     });
 

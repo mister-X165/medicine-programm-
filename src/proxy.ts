@@ -24,6 +24,13 @@
 import { NextResponse, type NextRequest } from "next/server";
 import * as jose from "jose";
 
+// v5.3: флаг Secure сессионной cookie (см. src/lib/env.ts — COOKIE_SECURE).
+// Вычисляется локально, чтобы не тянуть env.ts (он падает без секретов,
+// а прокси обязан вернуть 503, а не упасть на импорте).
+const COOKIE_SECURE = process.env.COOKIE_SECURE
+  ? process.env.COOKIE_SECURE === "true"
+  : process.env.NODE_ENV === "production";
+
 // ---------------------------------------------------------------------------
 // JWT secret — sourced from process.env. We inline the validation here
 // because the edge runtime cannot import the full env.ts module (it uses
@@ -358,7 +365,7 @@ export async function proxy(req: NextRequest) {
       value: renewed,
       httpOnly: true,
       sameSite: "strict",
-      secure: process.env.NODE_ENV === "production",
+      secure: COOKIE_SECURE,
       path: "/",
       maxAge: JWT_TTL_SECONDS,
     });
