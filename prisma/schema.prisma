@@ -1,16 +1,5 @@
-// СППВР v2.1 — Prisma Schema
+// СППВР v2.0 — Prisma Schema
 // Enhanced with ICD-10, DDI, Clinical Pathways, Consent, Version History, Electronic Signature
-//
-// ИЗОЛЯЦИЯ БД (v2.1): ВСЕ таблицы имеют префикс «sppvr_» (см. @@map).
-// Это исключает конфликты имён с другими Prisma-приложениями на том же ПК:
-//   • таблицы/индексы/ограничения СППВР однозначно идентифицируемы —
-//     случайные коллизии имён при общем или скопированном файле невозможны;
-//   • ВНИМАНИЕ: `prisma db push` диффит ВЕСЬ файл БД и считает таблицы,
-//     отсутствующие в схеме, «лишними» (с флагом --accept-data-loss он их
-//     УДАЛЯЕТ). Поэтому каждому приложению на ПК — СВОЙ файл БД: здесь это
-//     db/sppvr-cdss.db (см. src/lib/db.ts и .env.example).
-// Миграция старых данных (db/custom.db → sppvr-cdss.db + переименование
-// таблиц) — scripts/migrate-db-sppvr.mjs:  bun run db:migrate-sppvr
 
 generator client {
   provider = "prisma-client-js"
@@ -66,7 +55,7 @@ model Doctor {
   grantsGiven  PatientAccessGrant[] @relation("GrantsGrantor")
   grantsReceived PatientAccessGrant[] @relation("GrantsGrantee")
 
-  @@map("sppvr_doctors")
+  @@map("doctors")
 }
 
 model Case {
@@ -98,7 +87,7 @@ model Case {
   @@index([doctorId])
   @@index([status])
   @@index([createdAt])
-  @@map("sppvr_cases")
+  @@map("cases")
 }
 
 model Document {
@@ -117,7 +106,7 @@ model Document {
   case Case @relation(fields: [caseId], references: [id], onDelete: Cascade)
 
   @@index([caseId])
-  @@map("sppvr_documents")
+  @@map("documents")
 }
 
 model AnalysisResult {
@@ -148,7 +137,7 @@ model AnalysisResult {
   case Case @relation(fields: [caseId], references: [id], onDelete: Cascade)
   versions AnalysisVersion[]
 
-  @@map("sppvr_analysis_results")
+  @@map("analysis_results")
 }
 
 // NEW: Analysis version history
@@ -164,7 +153,7 @@ model AnalysisVersion {
   analysis AnalysisResult @relation(fields: [analysisId], references: [id], onDelete: Cascade)
 
   @@unique([analysisId, version])
-  @@map("sppvr_analysis_versions")
+  @@map("analysis_versions")
 }
 
 model Report {
@@ -188,7 +177,7 @@ model Report {
   @@index([caseId])
   @@index([doctorId])
   @@index([status])
-  @@map("sppvr_reports")
+  @@map("reports")
 }
 
 // NEW: Electronic signature for reports
@@ -204,7 +193,7 @@ model ReportSignature {
   doctor Doctor? @relation(fields: [doctorId], references: [id], onDelete: SetNull)
 
   @@index([reportId])
-  @@map("sppvr_report_signatures")
+  @@map("report_signatures")
 }
 
 // ============================================================================
@@ -226,7 +215,7 @@ model ClinicalRecommendation {
 
   @@index([category])
   @@index([gene])
-  @@map("sppvr_clinical_recommendations")
+  @@map("clinical_recommendations")
 }
 
 // NEW v2.1.4: Knowledge documents uploaded by the user (clinical guidelines,
@@ -253,7 +242,7 @@ model KnowledgeDocument {
 
   @@index([category])
   @@index([createdAt])
-  @@map("sppvr_knowledge_documents")
+  @@map("knowledge_documents")
 }
 
 // NEW: ICD-10 reference data
@@ -266,7 +255,7 @@ model ICD10Code {
   parentCode  String?  // For hierarchical codes
   createdAt   DateTime @default(now())
 
-  @@map("sppvr_icd10_codes")
+  @@map("icd10_codes")
 }
 
 // NEW: Drug-Drug Interaction database
@@ -284,7 +273,7 @@ model DrugInteraction {
   updatedAt       DateTime @updatedAt
 
   @@unique([drug1, drug2])
-  @@map("sppvr_drug_interactions")
+  @@map("drug_interactions")
 }
 
 // v5.0: Кэш результатов ПОТОКОВОГО ОНЛАЙН-ПОИСКА взаимодействий
@@ -300,7 +289,7 @@ model DdiOnlineCache {
   createdAt   DateTime @default(now())
   updatedAt   DateTime @updatedAt
 
-  @@map("sppvr_ddi_online_cache")
+  @@map("ddi_online_cache")
 }
 
 // NEW: Clinical Pathways / Protocols
@@ -320,7 +309,7 @@ model ClinicalPathway {
   createdAt   DateTime @default(now())
   updatedAt   DateTime @updatedAt
 
-  @@map("sppvr_clinical_pathways")
+  @@map("clinical_pathways")
 }
 
 // ============================================================================
@@ -358,7 +347,7 @@ model AuditLog {
   @@index([createdAt])
   @@index([doctorId])
   @@index([action])
-  @@map("sppvr_audit_logs")
+  @@map("audit_logs")
 }
 
 // NEW: Patient consent management (ФЗ-152)
@@ -377,7 +366,7 @@ model Consent {
 
   @@index([caseId])
   @@index([doctorId])
-  @@map("sppvr_consents")
+  @@map("consents")
 }
 
 model SystemLog {
@@ -388,7 +377,7 @@ model SystemLog {
   details   String   @default("{}")
   createdAt DateTime @default(now())
 
-  @@map("sppvr_system_logs")
+  @@map("system_logs")
 }
 
 // ============================================================================
@@ -411,7 +400,7 @@ model CaseShare {
 
   @@index([caseId])
   @@index([toDoctorId])
-  @@map("sppvr_case_shares")
+  @@map("case_shares")
 }
 
 model Notification {
@@ -428,7 +417,7 @@ model Notification {
 
   @@index([doctorId])
   @@index([isRead])
-  @@map("sppvr_notifications")
+  @@map("notifications")
 }
 
 // ============================================================================
@@ -448,7 +437,7 @@ model ReportTemplate {
 
   reports     Report[]
 
-  @@map("sppvr_report_templates")
+  @@map("report_templates")
 }
 
 // ============================================================================
@@ -515,7 +504,7 @@ model Patient {
   @@index([primaryDoctorId])
   @@index([status])
   @@index([birthYear])
-  @@map("sppvr_patients")
+  @@map("patients")
 }
 
 // ============================================================================
@@ -547,7 +536,7 @@ model DoctorKeyMaterial {
 
   doctor         Doctor   @relation(fields: [doctorId], references: [id], onDelete: Cascade)
 
-  @@map("sppvr_doctor_key_material")
+  @@map("doctor_key_material")
 }
 
 // ============================================================================
@@ -581,7 +570,7 @@ model PatientAccessGrant {
 
   @@unique([patientId, granteeDoctorId])
   @@index([granteeDoctorId, status])
-  @@map("sppvr_patient_access_grants")
+  @@map("patient_access_grants")
 }
 
 // Визит / приём пациента. Связан с пациентом и врачом. Может ссылаться на Case
@@ -596,7 +585,7 @@ model Visit {
   chiefComplaint String  @default("") // жалобы
   visitReason   String   @default("") // цель визита
   soapSubjective String  @default("") // S — субъективно (анамнез)
-  soapObjective  String  @default("") // O — объективно (осмотр)
+  soapObjective  String   @default("") // O — объективно (осмотр)
   soapAssessment String  @default("") // A — оценка/диагноз
   soapPlan       String   @default("") // P — план
   diagnosis      String   @default("[]") // JSON: [{icd10, description, type: main|concomitant|complication}]
@@ -621,7 +610,7 @@ model Visit {
   @@index([doctorId])
   @@index([scheduledAt])
   @@index([status])
-  @@map("sppvr_visits")
+  @@map("visits")
 }
 
 // Жизненные показатели (vital signs) — серия наблюдений во времени.
@@ -657,7 +646,7 @@ model VitalSign {
 
   @@index([patientId])
   @@index([recordedAt])
-  @@map("sppvr_vital_signs")
+  @@map("vital_signs")
 }
 
 // Медикаментозная терапия пациента — текущие и исторические назначения.
@@ -689,14 +678,14 @@ model Medication {
   @@index([patientId])
   @@index([status])
   @@index([startDate])
-  @@map("sppvr_medications")
+  @@map("medications")
 }
 
 // Прививки / иммунизация
 model Immunization {
   id            String   @id @default(cuid())
   patientId     String
-  visitId       String?  // связь с визитом
+  visitId       String?
   vaccineName   String   // название вакцины
   vaccineCode   String   @default("") // код (напр. ATC, CVX)
   targetDisease String   @default("") // против чего
@@ -719,7 +708,7 @@ model Immunization {
 
   @@index([patientId])
   @@index([administeredAt])
-  @@map("sppvr_immunizations")
+  @@map("immunizations")
 }
 
 // Лабораторные результаты — структурные данные (не просто текст документа).
@@ -727,7 +716,7 @@ model Immunization {
 model LabResult {
   id            String   @id @default(cuid())
   patientId     String
-  visitId       String?  // связь с визитом
+  visitId       String?
   testName      String   // напр. "Гемоглобин", "Глюкоза"
   testCode      String   @default("") // LOINC / код
   category      String   @default("general") // hematology | biochemistry | electrolytes | lipids | endocrinology | coagulation | immunology | urinalysis | microbiology
@@ -751,7 +740,7 @@ model LabResult {
   @@index([patientId])
   @@index([collectedAt])
   @@index([testName])
-  @@map("sppvr_lab_results")
+  @@map("lab_results")
 }
 
 // Проблемный список (Problem list) — активные и разрешённые проблемы пациента.
@@ -776,7 +765,7 @@ model Problem {
 
   @@index([patientId])
   @@index([status])
-  @@map("sppvr_problems")
+  @@map("problems")
 }
 
 // План ведения (Care Plan) — долгосрочный план лечения/наблюдения.
@@ -802,7 +791,7 @@ model CarePlan {
 
   @@index([patientId])
   @@index([status])
-  @@map("sppvr_care_plans")
+  @@map("care_plans")
 }
 
 // ============================================================================
@@ -862,7 +851,7 @@ model Examination {
   @@index([examType])
   @@index([orderedAt])
   @@index([scheduledAt])
-  @@map("sppvr_examinations")
+  @@map("examinations")
 }
 
 // ============================================================================
@@ -882,5 +871,5 @@ model MinzdravCache {
 
   @@index([kind])
   @@index([expiresAt])
-  @@map("sppvr_minzdrav_cache")
+  @@map("minzdrav_cache")
 }
